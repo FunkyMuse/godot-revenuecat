@@ -71,6 +71,8 @@ void GodotxRevenueCat::_bind_methods() {
     ClassDB::bind_method(D_METHOD("logout"), &GodotxRevenueCat::logout);
     ClassDB::bind_method(D_METHOD("is_subscriber"), &GodotxRevenueCat::is_subscriber);
     ClassDB::bind_method(D_METHOD("has_entitlement", "entitlement_id"), &GodotxRevenueCat::has_entitlement);
+    ClassDB::bind_method(D_METHOD("get_active_entitlements"), &GodotxRevenueCat::get_active_entitlements);
+    ClassDB::bind_method(D_METHOD("get_purchased_products"), &GodotxRevenueCat::get_purchased_products);
     ClassDB::bind_method(D_METHOD("present_paywall", "offering_id"), &GodotxRevenueCat::present_paywall);
     ClassDB::bind_method(D_METHOD("check_entitlement", "entitlement_id"), &GodotxRevenueCat::check_entitlement);
     ClassDB::bind_method(D_METHOD("restore_purchases"), &GodotxRevenueCat::restore_purchases);
@@ -262,10 +264,43 @@ void GodotxRevenueCat::check_entitlement(String entitlement_id) {
 
 bool GodotxRevenueCat::has_entitlement(String entitlement_id) {
     if (!currentCustomerInfo) return false;
-    
+
     NSString *eid = @(entitlement_id.utf8().get_data());
     RCEntitlementInfo *ent = ((RCCustomerInfo*)currentCustomerInfo).entitlements[eid];
     return ent && ent.isActive;
+}
+
+// The IDS of every ACTIVE entitlement, from the cached CustomerInfo.
+//
+// Upstream only ever exposed `entitlements.active.count` — a COUNT — which cannot tell you WHICH
+// entitlements are held, so a client could never reconcile ownership (or notice that a specific
+// one was revoked). Callers should have a CustomerInfo cached first (initialize() fetches one;
+// get_customer_info() refreshes it).
+PackedStringArray GodotxRevenueCat::get_active_entitlements() {
+    PackedStringArray out;
+    if (!currentCustomerInfo) return out;
+
+    RCCustomerInfo *info = (RCCustomerInfo *)currentCustomerInfo;
+    for (NSString *key in info.entitlements.active.allKeys) {
+        out.push_back(String(key.UTF8String));
+    }
+    return out;
+}
+
+// Every product id this customer has purchased — INCLUDING non-consumables that carry no
+// entitlement at all.
+//
+// This is what lets a catalogue sell individual items without minting one entitlement per item:
+// ownership of an à-la-carte product is resolved by product id instead.
+PackedStringArray GodotxRevenueCat::get_purchased_products() {
+    PackedStringArray out;
+    if (!currentCustomerInfo) return out;
+
+    RCCustomerInfo *info = (RCCustomerInfo *)currentCustomerInfo;
+    for (NSString *pid in info.allPurchasedProductIdentifiers) {
+        out.push_back(String(pid.UTF8String));
+    }
+    return out;
 }
 
 void GodotxRevenueCat::restore_purchases() {

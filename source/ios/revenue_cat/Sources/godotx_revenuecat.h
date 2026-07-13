@@ -23,6 +23,8 @@ public:
     void logout();
     void is_subscriber();
     bool has_entitlement(String entitlement_id);
+    PackedStringArray get_active_entitlements();
+    PackedStringArray get_purchased_products();
     void check_entitlement(String entitlement_id);
     void present_paywall(String offering_id);
     void restore_purchases();

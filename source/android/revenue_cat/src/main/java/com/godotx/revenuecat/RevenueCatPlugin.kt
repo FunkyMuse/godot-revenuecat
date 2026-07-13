@@ -17,6 +17,7 @@ import com.revenuecat.purchases.interfaces.LogInCallback
 import com.revenuecat.purchases.interfaces.PurchaseCallback
 import com.revenuecat.purchases.interfaces.ReceiveCustomerInfoCallback
 import com.revenuecat.purchases.interfaces.ReceiveOfferingsCallback
+import com.revenuecat.purchases.interfaces.UpdatedCustomerInfoListener
 import com.revenuecat.purchases.models.StoreProduct
 import com.revenuecat.purchases.models.StoreTransaction
 import com.revenuecat.purchases.restorePurchasesWith
@@ -125,6 +126,16 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
         }
 
         Purchases.configure(builder.build())
+
+        // push customer-info changes (a refund, a chargeback etc...)
+        Purchases.sharedInstance.updatedCustomerInfoListener =
+            UpdatedCustomerInfoListener { customerInfo ->
+                currentCustomerInfo = customerInfo
+                emitOnMain(
+                    "customer_info_changed",
+                    dictOf("active_entitlements" to customerInfo.entitlements.active.size)
+                )
+            }
 
         get_customer_info()
     }
@@ -395,6 +406,33 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
         val info = currentCustomerInfo ?: return false
         val ent = info.entitlements[entitlement_id]
         return ent?.isActive == true
+    }
+
+    /**
+     * The IDS of every ACTIVE entitlement, from the cached CustomerInfo.
+     *
+     * Upstream only ever exposed `entitlements.active.size` — a COUNT — which cannot tell you
+     * WHICH entitlements are held, so a client could never reconcile ownership (or detect that a
+     * specific one was revoked). Callers should have a CustomerInfo cached first (initialize()
+     * fetches one; get_customer_info() refreshes it).
+     */
+    @UsedByGodot
+    fun get_active_entitlements(): Array<String> {
+        val info = currentCustomerInfo ?: return emptyArray()
+        return info.entitlements.active.keys.toTypedArray()
+    }
+
+    /**
+     * Every product id this customer has purchased — INCLUDING non-consumables that carry no
+     * entitlement at all.
+     *
+     * This is what lets a catalogue sell individual items without minting one entitlement per
+     * item: ownership of an à-la-carte product is resolved by product id instead.
+     */
+    @UsedByGodot
+    fun get_purchased_products(): Array<String> {
+        val info = currentCustomerInfo ?: return emptyArray()
+        return info.allPurchasedProductIds.toTypedArray()
     }
 
     @UsedByGodot
