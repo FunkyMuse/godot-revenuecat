@@ -3,7 +3,6 @@ use_frameworks!
 
 target 'GodotxRevenueCat' do
  pod 'RevenueCat', '5.80.3'
- pod 'RevenueCatUI', '5.80.3'
 end
 
 post_install do |installer|

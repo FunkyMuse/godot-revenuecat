@@ -8,8 +8,7 @@ deinitialization="uninitialize_godotx_revenuecat_module"
 [dependencies]
 linked=[]
 embedded=[
-    "RevenueCat.xcframework",
-    "RevenueCatUI.xcframework"
+    "RevenueCat.xcframework"
 ]
 system=["Foundation.framework", "UIKit.framework", "StoreKit.framework"]
 

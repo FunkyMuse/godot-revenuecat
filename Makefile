@@ -18,7 +18,6 @@ ANDROID_OUTPUT_DIR= $(ROOT_DIR)/android
 
 # Binary directories
 REVENUECAT_SDK_DIR = $(ROOT_DIR)/source/ios/revenue_cat_sdk
-REVENUECAT_UI_SDK_DIR = $(ROOT_DIR)/source/ios/revenue_cat_ui_sdk
 
 # Temporary directories
 TMP_DIR = /tmp
@@ -127,26 +126,13 @@ setup-sdk:
 		echo "  ✓ RevenueCat SDK already present"; \
 	fi
 
-	@if [ ! -d "$(REVENUECAT_UI_SDK_DIR)" ]; then \
-		echo ""; \
-		echo "→ Downloading RevenueCatUI..."; \
-		rm -rf $(TMP_DIR)/RevenueCatUI.zip $(TMP_DIR)/revenuecatui_temp; \
-		curl -L -o $(TMP_DIR)/RevenueCatUI.zip https://github.com/RevenueCat/purchases-ios/releases/download/$(REVENUECAT_VERSION)/RevenueCatUI.xcframework.zip; \
-		echo "→ Extracting RevenueCatUI..."; \
-		unzip -q $(TMP_DIR)/RevenueCatUI.zip -d $(TMP_DIR)/revenuecatui_temp; \
-		echo "→ Moving to ios/revenue_cat_ui..."; \
-		mkdir -p $(REVENUECAT_UI_SDK_DIR); \
-		mv $(TMP_DIR)/revenuecatui_temp/* $(REVENUECAT_UI_SDK_DIR)/; \
-		touch $(REVENUECAT_UI_SDK_DIR)/.gdignore; \
-		rm -rf $(TMP_DIR)/RevenueCatUI.zip $(TMP_DIR)/revenuecatui_temp; \
-		echo "  ✓ RevenueCatUI installed"; \
-	else \
-		echo "  ✓ RevenueCatUI already present"; \
-	fi
+	@echo ""
+	@echo "→ Slimming the SDK to iOS-only slices..."
+	@python3 $(ROOT_DIR)/tools/slim_xcframework.py $(REVENUECAT_SDK_DIR)
 
 	@echo ""
 	@echo "====================================================================="
-	@echo "✓ RevenueCat SDK + UI ready!"
+	@echo "✓ RevenueCat SDK ready (iOS slices only)!"
 	@echo "====================================================================="
 
 unsign-sdk:
@@ -156,7 +142,6 @@ unsign-sdk:
 	@echo ""
 	# remove pastas de assinatura dos bundles
 	@find $(REVENUECAT_SDK_DIR) -name "_CodeSignature" -type d -exec rm -rf {} +
-	@find $(REVENUECAT_UI_SDK_DIR) -name "_CodeSignature" -type d -exec rm -rf {} +
 	@echo "  ✓ All _CodeSignature folders removed"
 	@echo ""
 	@echo "====================================================================="
@@ -239,9 +224,8 @@ build-apple: setup-apple
 		rm -rf build && \
 		echo "  • Copying .gdip file to output..." && \
 		cp revenue_cat.gdip $(IOS_PLUGINS_DIR)/$(APPLE_MODULE)/ && \
-		echo "  • Copying RevenueCat SDK frameworks..." && \
+		echo "  • Copying RevenueCat SDK framework..." && \
 		cp -a $(REVENUECAT_SDK_DIR)/*.xcframework $(IOS_PLUGINS_DIR)/$(APPLE_MODULE)/ && \
-		cp -a $(REVENUECAT_UI_SDK_DIR)/*.xcframework $(IOS_PLUGINS_DIR)/$(APPLE_MODULE)/ && \
 		echo "  ✓ RevenueCat module build complete (Debug + Release)" \
 	)
 	@echo ""

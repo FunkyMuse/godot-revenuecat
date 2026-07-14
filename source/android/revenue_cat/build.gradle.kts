@@ -34,6 +34,5 @@ dependencies {
 
     // RevenueCat
     implementation("com.revenuecat.purchases:purchases:10.13.0")
-    implementation("com.revenuecat.purchases:purchases-ui:10.13.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
 }

@@ -1,9 +1,7 @@
 #import "godotx_revenuecat.h"
-#import "godotx_revenuecat_paywall_delegate.h"
 #import <Foundation/Foundation.h>
 
 @import RevenueCat;
-@import RevenueCatUI;
 
 GodotxRevenueCat *GodotxRevenueCat::instance = nullptr;
 
@@ -13,7 +11,6 @@ GodotxRevenueCat *GodotxRevenueCat::instance = nullptr;
 @implementation GodotxRevenueCatDelegate
 
 static GodotxRevenueCatDelegate *s_delegate = nullptr;
-static GodotxRevenueCatPaywallDelegate *pw_delegate = nullptr;
 static RCCustomerInfo *currentCustomerInfo = nullptr;
 
 - (void)purchases:(RCPurchases *)purchases receivedUpdatedCustomerInfo:(RCCustomerInfo *)info {
@@ -59,7 +56,6 @@ void GodotxRevenueCat::_bind_methods() {
     ADD_SIGNAL(MethodInfo("logout_finished", PropertyInfo(Variant::DICTIONARY, "data")));
     ADD_SIGNAL(MethodInfo("subscriber", PropertyInfo(Variant::BOOL, "value")));
     ADD_SIGNAL(MethodInfo("entitlement", PropertyInfo(Variant::STRING, "id"), PropertyInfo(Variant::BOOL, "active")));
-    ADD_SIGNAL(MethodInfo("paywall_result", PropertyInfo(Variant::DICTIONARY, "data")));
     ADD_SIGNAL(MethodInfo("restore_finished", PropertyInfo(Variant::DICTIONARY, "data")));
 
     ClassDB::bind_method(D_METHOD("initialize", "api_key", "user_id", "debug"), &GodotxRevenueCat::initialize);
@@ -73,7 +69,6 @@ void GodotxRevenueCat::_bind_methods() {
     ClassDB::bind_method(D_METHOD("has_entitlement", "entitlement_id"), &GodotxRevenueCat::has_entitlement);
     ClassDB::bind_method(D_METHOD("get_active_entitlements"), &GodotxRevenueCat::get_active_entitlements);
     ClassDB::bind_method(D_METHOD("get_purchased_products"), &GodotxRevenueCat::get_purchased_products);
-    ClassDB::bind_method(D_METHOD("present_paywall", "offering_id"), &GodotxRevenueCat::present_paywall);
     ClassDB::bind_method(D_METHOD("check_entitlement", "entitlement_id"), &GodotxRevenueCat::check_entitlement);
     ClassDB::bind_method(D_METHOD("restore_purchases"), &GodotxRevenueCat::restore_purchases);
 }
@@ -317,81 +312,6 @@ void GodotxRevenueCat::restore_purchases() {
             d["active_entitlements"] = count;
             if (error) d["error"] = err;
             emit_signal("restore_finished", d);
-        });
-    }];
-}
-
-static UIViewController *godotx_revenuecat_get_root_view_controller() {
-    UIWindow *keyWindow = nil;
-    
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (scene.activationState == UISceneActivationStateForegroundActive &&
-            [scene isKindOfClass:[UIWindowScene class]]) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            for (UIWindow *w in ws.windows) if (w.isKeyWindow) keyWindow = w;
-        }
-    }
-    
-    if (!keyWindow) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]]) {
-                UIWindowScene *ws = (UIWindowScene *)scene;
-                if (ws.windows.count > 0) keyWindow = ws.windows.firstObject;
-            }
-        }
-    }
-    
-    UIViewController *root = keyWindow.rootViewController;
-    while (root.presentedViewController) root = root.presentedViewController;
-    return root;
-}
-
-void GodotxRevenueCat::present_paywall(String offering_id) {
-    NSString *oid = offering_id.is_empty() ? nil : @(offering_id.utf8().get_data());
-    
-    [[RCPurchases sharedPurchases] getOfferingsWithCompletion:^(RCOfferings *offers, NSError *error) {
-        if (error || !offers) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                Dictionary out;
-                out["status"] = "error";
-                out["reason"] = "fetch_error";
-                emit_signal("paywall_result", out);
-            });
-            return;
-        }
-        
-        RCOffering *off = oid ? offers.all[oid] : offers.current;
-        
-        if (!off) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                Dictionary out;
-                out["status"] = "error";
-                out["reason"] = "offering_not_found";
-                emit_signal("paywall_result", out);
-            });
-            return;
-        }
-        
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIViewController *root = godotx_revenuecat_get_root_view_controller();
-            
-            if (!root) {
-                Dictionary out;
-                out["status"] = "error";
-                out["reason"] = "no_root";
-                emit_signal("paywall_result", out);
-                return;
-            }
-            
-            RCPaywallViewController *pw = [[RCPaywallViewController alloc] initWithOffering:off displayCloseButton:YES shouldBlockTouchEvents:NO dismissRequestedHandler:nil];
-            
-            if (pw_delegate == nullptr) {
-                pw_delegate = [GodotxRevenueCatPaywallDelegate new];
-            }
-            
-            pw.delegate = pw_delegate;
-            
-            [root presentViewController:pw animated:YES completion:nil];
         });
     }];
 }

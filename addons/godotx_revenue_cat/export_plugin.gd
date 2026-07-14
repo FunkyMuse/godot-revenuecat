@@ -54,14 +54,6 @@ class AndroidExportPlugin extends EditorExportPlugin:
 			"default_value": "10.13.0"
 		})
 
-		# RevenueCat UI version
-		options.append({
-			"option": {
-				"name": "revenue_cat/revenue_cat_ui_version",
-				"type": TYPE_STRING
-			},
-			"default_value": "10.13.0"
-		})
 		
 		return options
 	
@@ -75,10 +67,6 @@ class AndroidExportPlugin extends EditorExportPlugin:
 			dependencies.append("com.revenuecat.purchases:purchases:" + version)
 			print("[RevenueCat] Adding RevenueCat dependency (v%s)" % version)
 
-			# ui
-			var version_ui = get_option("revenue_cat/revenue_cat_ui_version")
-			dependencies.append("com.revenuecat.purchases:purchases-ui:" + version_ui)
-			print("[RevenueCat] Adding RevenueCat UI dependency (v%s)" % version_ui)
 
 		
 		return dependencies

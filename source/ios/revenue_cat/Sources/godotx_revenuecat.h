@@ -26,7 +26,6 @@ public:
     PackedStringArray get_active_entitlements();
     PackedStringArray get_purchased_products();
     void check_entitlement(String entitlement_id);
-    void present_paywall(String offering_id);
     void restore_purchases();
 
     GodotxRevenueCat();
