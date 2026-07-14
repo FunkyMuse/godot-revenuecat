@@ -411,10 +411,6 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
     /**
      * The IDS of every ACTIVE entitlement, from the cached CustomerInfo.
      *
-     * Upstream only ever exposed `entitlements.active.size` — a COUNT — which cannot tell you
-     * WHICH entitlements are held, so a client could never reconcile ownership (or detect that a
-     * specific one was revoked). Callers should have a CustomerInfo cached first (initialize()
-     * fetches one; get_customer_info() refreshes it).
      */
     @UsedByGodot
     fun get_active_entitlements(): Array<String> {
@@ -427,7 +423,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
      * entitlement at all.
      *
      * This is what lets a catalogue sell individual items without minting one entitlement per
-     * item: ownership of an à-la-carte product is resolved by product id instead.
+     * item: ownership of an à la carte product is resolved by product id instead.
      */
     @UsedByGodot
     fun get_purchased_products(): Array<String> {
