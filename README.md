@@ -293,6 +293,31 @@ revenuecat/
 | `paywall_result` | `data: Dictionary` | Paywall close |
 | `restore_finished` | `data: Dictionary` | Restore result |
 
+`customer_info_changed`, `customer_info`, `purchase_result`, `restore_finished`, `login_finished` and
+`logout_finished` share these keys:
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `active_entitlements` | `int` | How many entitlements are active (0 when the call failed) |
+| `entitlement_ids` | `PackedStringArray` | The active entitlement ids |
+| `purchased_products` | `PackedStringArray` | Every purchased product id, with or without an entitlement |
+| `transactions` | `Array` | Every one-time purchase: `id`, `product_id`, `purchased_at` (Unix seconds). Counts consumables |
+| `error` | `String` | Why it failed. Missing or empty when it didn't |
+
+`entitlement_ids`, `purchased_products` and `transactions` are **missing when the call brought no customer info** (a
+failure). Read that as "unknown", never as "owns nothing": don't revoke on it. The cached getters
+(`get_active_entitlements()`, `get_purchased_products()`) keep the last good info across a failure, but
+are also empty before the first info arrives, and after a logout whose follow-up fetch failed. To decide
+what a player owns, read the signal's lists.
+
+`purchase_result` with `pending` set to true is not a failure: the payment waits for approval and may still
+be charged. When it goes through, `customer_info_changed` brings the new info.
+
+It carries `started` set to false when it failed before any payment began (no such product, no
+connection to look it up): nothing can have been charged. Other errors can't promise that.
+
+`restore_finished` also answers when the restore fails, and carries `success` on both platforms.
+
 ## FAQ
 
 **Q: Do I need separate keys for Android/iOS?**  

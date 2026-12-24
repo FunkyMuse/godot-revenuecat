@@ -13,13 +13,59 @@ GodotxRevenueCat *GodotxRevenueCat::instance = nullptr;
 static GodotxRevenueCatDelegate *s_delegate = nullptr;
 static RCCustomerInfo *currentCustomerInfo = nullptr;
 
+// String(const char *) reads Latin-1, which garbles every accent and turns a price's no-break space
+// into a stray "Â". What the SDK hands us is UTF-8.
+static String to_godot(const char *utf8) {
+    return String::utf8(utf8);
+}
+
+// Keep the last GOOD CustomerInfo. A failed call hands us nil, and an emptied cache reads exactly
+// like a customer who owns nothing: a client reconciling against it would revoke every purchase.
+static void remember_info(RCCustomerInfo *info) {
+    if (info) {
+        currentCustomerInfo = info;
+    }
+}
+
+// What THIS answer holds, so a client need not read the cache, which a later call may have moved on.
+// The lists are present only when the call brought a CustomerInfo: absent means "unknown", not "none".
+static void add_info(Dictionary &d, RCCustomerInfo *info) {
+    d["active_entitlements"] = info ? (int)info.entitlements.active.count : 0;
+    if (!info) {
+        return;
+    }
+
+    PackedStringArray ids;
+    for (NSString *key in info.entitlements.active.allKeys) {
+        ids.push_back(to_godot(key.UTF8String));
+    }
+    d["entitlement_ids"] = ids;
+
+    PackedStringArray products;
+    for (NSString *pid in info.allPurchasedProductIdentifiers) {
+        products.push_back(to_godot(pid.UTF8String));
+    }
+    d["purchased_products"] = products;
+
+    // Each one-time purchase by itself: the list above names a consumable once, however often it was
+    // bought, so it can't tell a client that another one has arrived.
+    Array transactions;
+    for (RCNonSubscriptionTransaction *t in info.nonSubscriptions) {
+        Dictionary one;
+        one["id"] = to_godot(t.transactionIdentifier.UTF8String);
+        one["product_id"] = to_godot(t.productIdentifier.UTF8String);
+        one["purchased_at"] = (int64_t)t.purchaseDate.timeIntervalSince1970;
+        transactions.append(one);
+    }
+    d["transactions"] = transactions;
+}
+
 - (void)purchases:(RCPurchases *)purchases receivedUpdatedCustomerInfo:(RCCustomerInfo *)info {
-    currentCustomerInfo = info;
-    int count = info ? (int)info.entitlements.active.count : 0;
+    remember_info(info);
     
     dispatch_async(dispatch_get_main_queue(), ^{
         Dictionary d;
-        d["active_entitlements"] = count;
+        add_info(d, info);
         GodotxRevenueCat::get_singleton()->emit_signal("customer_info_changed", d);
     });
 }
@@ -83,6 +129,8 @@ void GodotxRevenueCat::initialize(String api_key, String user_id, bool debug) {
     NSString *api = @(api_key.utf8().get_data());
     NSString *uid = user_id.is_empty() ? nil : @(user_id.utf8().get_data());
     
+    // Before the delegate is set, never after: setting it hands us the SDK's saved CustomerInfo at once.
+    currentCustomerInfo = nullptr;
     [RCPurchases configureWithAPIKey:api appUserID:uid];
     
     if (!s_delegate) {
@@ -90,18 +138,16 @@ void GodotxRevenueCat::initialize(String api_key, String user_id, bool debug) {
     }
     
     [RCPurchases sharedPurchases].delegate = s_delegate;
-    currentCustomerInfo = nullptr;
 }
 
 void GodotxRevenueCat::get_customer_info() {
     [[RCPurchases sharedPurchases] getCustomerInfoWithCompletion:^(RCCustomerInfo *info, NSError *error) {
-        currentCustomerInfo = info;
-        int count = info ? (int)info.entitlements.active.count : 0;
-        String err = error ? String(error.localizedDescription.UTF8String) : "";
+        remember_info(info);
+        String err = error ? to_godot(error.localizedDescription.UTF8String) : "";
         
         dispatch_async(dispatch_get_main_queue(), ^{
             Dictionary d;
-            d["active_entitlements"] = count;
+            add_info(d, info);
             if (error) d["error"] = err;
             emit_signal("customer_info", d);
         });
@@ -118,6 +164,7 @@ void GodotxRevenueCat::purchase(String pid) {
                 d["cancelled"] = false;
                 d["active_entitlements"] = 0;
                 d["error"] = "not_found";
+                d["started"] = false;
                 d["product_id"] = pid;
                 d["transaction_id"] = "";
                 emit_signal("purchase_result", d);
@@ -128,15 +175,17 @@ void GodotxRevenueCat::purchase(String pid) {
         RCStoreProduct *p = products.firstObject;
         
         [[RCPurchases sharedPurchases] purchaseProduct:p withCompletion:^(RCStoreTransaction *tx, RCCustomerInfo *info, NSError *error, BOOL cancelled) {
-            currentCustomerInfo = info;
-            int count = info ? (int)info.entitlements.active.count : 0;
-            String err = error ? String(error.localizedDescription.UTF8String) : "";
-            String tid = tx && tx.transactionIdentifier ? String(tx.transactionIdentifier.UTF8String) : "";
+            remember_info(info);
+            String err = error ? to_godot(error.localizedDescription.UTF8String) : "";
+            // Not a failure: it waits for approval (Ask to Buy), and may still be charged.
+            bool pending = error && error.code == RCPaymentPendingError;
+            String tid = tx && tx.transactionIdentifier ? to_godot(tx.transactionIdentifier.UTF8String) : "";
             
             dispatch_async(dispatch_get_main_queue(), ^{
                 Dictionary d;
                 d["cancelled"] = cancelled;
-                d["active_entitlements"] = count;
+                d["pending"] = pending;
+                add_info(d, info);
                 d["error"] = error ? err : "";
                 d["product_id"] = pid;
                 d["transaction_id"] = tid;
@@ -150,10 +199,10 @@ void GodotxRevenueCat::fetch_offerings() {
     [[RCPurchases sharedPurchases] getOfferingsWithCompletion:^(RCOfferings *offers, NSError *error) {
         String identifier = "";
         int count = 0;
-        String err = error ? String(error.localizedDescription.UTF8String) : "";
+        String err = error ? to_godot(error.localizedDescription.UTF8String) : "";
         
         if (!error && offers && offers.current) {
-            identifier = String(offers.current.identifier.UTF8String);
+            identifier = to_godot(offers.current.identifier.UTF8String);
             count = (int)offers.current.availablePackages.count;
         }
         
@@ -179,10 +228,10 @@ void GodotxRevenueCat::fetch_products(Array ids) {
             Array arr;
             for (RCStoreProduct *p in products) {
                 Dictionary o;
-                o["id"] = p.productIdentifier ? String(p.productIdentifier.UTF8String) : "";
-                o["title"] = p.localizedTitle ? String(p.localizedTitle.UTF8String) : "";
-                o["description"] = p.localizedDescription ? String(p.localizedDescription.UTF8String) : "";
-                o["price"] = p.localizedPriceString ? String(p.localizedPriceString.UTF8String) : "";
+                o["id"] = p.productIdentifier ? to_godot(p.productIdentifier.UTF8String) : "";
+                o["title"] = p.localizedTitle ? to_godot(p.localizedTitle.UTF8String) : "";
+                o["description"] = p.localizedDescription ? to_godot(p.localizedDescription.UTF8String) : "";
+                o["price"] = p.localizedPriceString ? to_godot(p.localizedPriceString.UTF8String) : "";
                 o["amount"] = (double)p.price.doubleValue;
                 arr.append(o);
             }
@@ -199,34 +248,39 @@ void GodotxRevenueCat::login(String user_id) {
     NSString *uid = @(user_id.utf8().get_data());
     
     [[RCPurchases sharedPurchases] logIn:uid completion:^(RCCustomerInfo *info, BOOL created, NSError *error) {
-        currentCustomerInfo = info;
-        int count = info ? (int)info.entitlements.active.count : 0;
+        remember_info(info);
         bool success = error == nil;
-        String err = error ? String(error.localizedDescription.UTF8String) : "";
+        String err = error ? to_godot(error.localizedDescription.UTF8String) : "";
         
         dispatch_async(dispatch_get_main_queue(), ^{
             Dictionary d;
             d["success"] = success;
             d["created"] = created;
             if (error) d["error"] = err;
-            d["active_entitlements"] = count;
+            add_info(d, info);
             emit_signal("login_finished", d);
         });
     }];
 }
 
 void GodotxRevenueCat::logout() {
+    NSString *before = [RCPurchases sharedPurchases].appUserID;
+
     [[RCPurchases sharedPurchases] logOutWithCompletion:^(RCCustomerInfo *info, NSError *error) {
-        currentCustomerInfo = info;
-        int count = info ? (int)info.entitlements.active.count : 0;
+        // The SDK switches user first and fetches after. If only the fetch failed, the cache still
+        // holds the PREVIOUS customer's purchases: here, and only here, it has to go.
+        if (!info && ![[RCPurchases sharedPurchases].appUserID isEqualToString:before]) {
+            currentCustomerInfo = nullptr;
+        }
+        remember_info(info);
         bool success = error == nil;
-        String err = error ? String(error.localizedDescription.UTF8String) : "";
+        String err = error ? to_godot(error.localizedDescription.UTF8String) : "";
         
         dispatch_async(dispatch_get_main_queue(), ^{
             Dictionary d;
             d["success"] = success;
             if (error) d["error"] = err;
-            d["active_entitlements"] = count;
+            add_info(d, info);
             emit_signal("logout_finished", d);
         });
     }];
@@ -243,7 +297,7 @@ void GodotxRevenueCat::check_entitlement(String entitlement_id) {
     NSString *eid = @(entitlement_id.utf8().get_data());
     
     [[RCPurchases sharedPurchases] getCustomerInfoWithCompletion:^(RCCustomerInfo *info, NSError *error) {
-        currentCustomerInfo = info;
+        remember_info(info);
         bool active = false;
         
         if (info) {
@@ -277,7 +331,7 @@ PackedStringArray GodotxRevenueCat::get_active_entitlements() {
 
     RCCustomerInfo *info = (RCCustomerInfo *)currentCustomerInfo;
     for (NSString *key in info.entitlements.active.allKeys) {
-        out.push_back(String(key.UTF8String));
+        out.push_back(to_godot(key.UTF8String));
     }
     return out;
 }
@@ -293,23 +347,22 @@ PackedStringArray GodotxRevenueCat::get_purchased_products() {
 
     RCCustomerInfo *info = (RCCustomerInfo *)currentCustomerInfo;
     for (NSString *pid in info.allPurchasedProductIdentifiers) {
-        out.push_back(String(pid.UTF8String));
+        out.push_back(to_godot(pid.UTF8String));
     }
     return out;
 }
 
 void GodotxRevenueCat::restore_purchases() {
     [[RCPurchases sharedPurchases] restorePurchasesWithCompletion:^(RCCustomerInfo *info, NSError *error) {
-        currentCustomerInfo = info;
+        remember_info(info);
 
-        int count = info ? (int)info.entitlements.active.count : 0;
-        String err = error ? String(error.localizedDescription.UTF8String) : "";
+        String err = error ? to_godot(error.localizedDescription.UTF8String) : "";
         bool success = error == nil;
 
         dispatch_async(dispatch_get_main_queue(), ^{
             Dictionary d;
             d["success"] = success;
-            d["active_entitlements"] = count;
+            add_info(d, info);
             if (error) d["error"] = err;
             emit_signal("restore_finished", d);
         });

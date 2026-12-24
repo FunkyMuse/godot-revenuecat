@@ -1,6 +1,8 @@
 package com.godotx.revenuecat
 
 import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.revenuecat.purchases.CacheFetchPolicy
 import com.revenuecat.purchases.CustomerInfo
@@ -10,6 +12,7 @@ import com.revenuecat.purchases.PurchaseParams
 import com.revenuecat.purchases.Purchases
 import com.revenuecat.purchases.PurchasesConfiguration
 import com.revenuecat.purchases.PurchasesError
+import com.revenuecat.purchases.PurchasesErrorCode
 import com.revenuecat.purchases.getProductsWith
 import com.revenuecat.purchases.interfaces.GetStoreProductsCallback
 import com.revenuecat.purchases.interfaces.LogInCallback
@@ -33,6 +36,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
     }
 
     private var currentCustomerInfo: CustomerInfo? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun getPluginName(): String {
         return "GodotxRevenueCat"
@@ -69,25 +73,46 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
         return d
     }
 
+    // Straight to the main looper, not through the activity (or Godot's runOnHostThread, which needs
+    // it too): with no activity for a moment both drop the action, which would lose a finished
+    // purchase and leave the game waiting for an answer.
     private fun emitOnMain(name: String, vararg args: Any?) {
-        val a = act()
-        if (a == null) {
-            return
-        }
-
-        a.runOnUiThread {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             emitSignal(name, *args)
+        } else {
+            mainHandler.post { emitSignal(name, *args) }
         }
+    }
+
+    /**
+     * What THIS answer holds, so a client need not read the cache, which a later call may have moved
+     * on. Only added when the call brought a CustomerInfo: absent means "unknown", not "none".
+     */
+    private fun Dictionary.addInfo(info: CustomerInfo): Dictionary {
+        this["active_entitlements"] = info.entitlements.active.size
+        this["entitlement_ids"] = info.entitlements.active.keys.toTypedArray()
+        this["purchased_products"] = info.allPurchasedProductIds.toTypedArray()
+        // Each one-time purchase by itself: the list above names a consumable once, however often it
+        // was bought, so it can't tell a client that another one has arrived.
+        val bought = info.nonSubscriptionTransactions
+        this["transactions"] = Array<Any>(bought.size) { index ->
+            val t = bought[index]
+            Dictionary().apply {
+                this["id"] = t.transactionIdentifier
+                this["product_id"] = t.productIdentifier
+                this["purchased_at"] = t.purchaseDate.time / 1000
+            }
+        }
+        return this
     }
 
     @UsedByGodot
     fun initialize(api_key: String, user_id: String, debug: Boolean) {
-        val a = act() ?: return
-
-        // initialize the sdk
+        // initialize the sdk. It only needs a Context: giving up for want of an activity would leave it
+        // unconfigured, and every later call unanswered, for the whole session.
         Purchases.logLevel = if (debug) LogLevel.DEBUG else LogLevel.ERROR
 
-        val builder = PurchasesConfiguration.Builder(a, api_key)
+        val builder = PurchasesConfiguration.Builder(activity ?: context, api_key)
         if (user_id.isNotEmpty()) {
             builder.appUserID(user_id)
         }
@@ -100,7 +125,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                 currentCustomerInfo = customerInfo
                 emitOnMain(
                     "customer_info_changed",
-                    dictOf("active_entitlements" to customerInfo.entitlements.active.size)
+                    dictOf().addInfo(customerInfo)
                 )
             }
 
@@ -113,14 +138,14 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
             CacheFetchPolicy.CACHED_OR_FETCHED,
             object : ReceiveCustomerInfoCallback {
                 override fun onError(error: PurchasesError) {
-                    emitOnMain("customer_info", dictOf("error" to error.message))
+                    emitOnMain("customer_info", dictOf("active_entitlements" to 0, "error" to error.message))
                 }
 
                 override fun onReceived(customerInfo: CustomerInfo) {
                     currentCustomerInfo = customerInfo
                     emitOnMain(
                         "customer_info",
-                        dictOf("active_entitlements" to customerInfo.entitlements.active.size)
+                        dictOf().addInfo(customerInfo)
                     )
                 }
             }
@@ -135,6 +160,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
             d["cancelled"] = false
             d["active_entitlements"] = 0
             d["error"] = "activity_null"
+            d["started"] = false
             d["product_id"] = pid
             d["transaction_id"] = ""
             emitOnMain("purchase_result", d)
@@ -147,6 +173,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                 d["cancelled"] = false
                 d["active_entitlements"] = 0
                 d["error"] = error.message
+                d["started"] = false
                 d["product_id"] = pid
                 d["transaction_id"] = ""
                 emitOnMain("purchase_result", d)
@@ -158,6 +185,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                     d["cancelled"] = false
                     d["active_entitlements"] = 0
                     d["error"] = "not_found"
+                    d["started"] = false
                     d["product_id"] = pid
                     d["transaction_id"] = ""
                     emitOnMain("purchase_result", d)
@@ -165,12 +193,14 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                 }
 
                 val product = storeProducts.first()
-                val params = PurchaseParams.Builder(a, product).build()
+                val params = PurchaseParams.Builder(activity ?: a, product).build()
 
                 Purchases.sharedInstance.purchase(params, object : PurchaseCallback {
                     override fun onError(error: PurchasesError, userCancelled: Boolean) {
                         val d = Dictionary()
                         d["cancelled"] = userCancelled
+                        // Not a failure: it waits for approval (cash, slow cards), and may still be charged.
+                        d["pending"] = error.code == PurchasesErrorCode.PaymentPendingError
                         d["active_entitlements"] = 0
                         d["error"] = error.message
                         d["product_id"] = pid
@@ -186,10 +216,9 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                         val d = Dictionary()
 
                         val transactionId = storeTransaction.orderId ?: ""
-                        val entitlementsCount = customerInfo.entitlements.active.size
 
                         d["cancelled"] = false
-                        d["active_entitlements"] = entitlementsCount
+                        d.addInfo(customerInfo)
                         d["error"] = ""
                         d["product_id"] = pid
                         d["transaction_id"] = transactionId
@@ -203,19 +232,31 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
 
     @UsedByGodot
     fun restore_purchases() {
-        Purchases.sharedInstance.restorePurchasesWith() { customerInfo ->
-            currentCustomerInfo = customerInfo
-
-            val restoredCount = customerInfo.entitlements.active.size
-
-            emitOnMain(
-                "restore_finished",
-                dictOf(
-                    "active_entitlements" to restoredCount,
-                    "restored" to (restoredCount > 0)
+        Purchases.sharedInstance.restorePurchasesWith(
+            // Without this a failed restore never answers at all.
+            onError = { error ->
+                emitOnMain(
+                    "restore_finished",
+                    dictOf(
+                        "success" to false,
+                        "active_entitlements" to 0,
+                        "restored" to false,
+                        "error" to error.message
+                    )
                 )
-            )
-        }
+            },
+
+            onSuccess = { customerInfo ->
+                currentCustomerInfo = customerInfo
+                emitOnMain(
+                    "restore_finished",
+                    dictOf(
+                        "success" to true,
+                        "restored" to customerInfo.entitlements.active.isNotEmpty()
+                    ).addInfo(customerInfo)
+                )
+            }
+        )
     }
 
     @UsedByGodot
@@ -282,7 +323,7 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                 override fun onError(error: PurchasesError) {
                     emitOnMain(
                         "login_finished",
-                        dictOf("success" to false, "error" to error.message)
+                        dictOf("success" to false, "active_entitlements" to 0, "error" to error.message)
                     )
                 }
 
@@ -292,9 +333,8 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                         "login_finished",
                         dictOf(
                             "success" to true,
-                            "created" to created,
-                            "active_entitlements" to customerInfo.entitlements.active.size
-                        )
+                            "created" to created
+                        ).addInfo(customerInfo)
                     )
                 }
             }
@@ -303,12 +343,19 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
 
     @UsedByGodot
     fun logout() {
+        val before = Purchases.sharedInstance.appUserID
+
         Purchases.sharedInstance.logOut(
             object : ReceiveCustomerInfoCallback {
                 override fun onError(error: PurchasesError) {
+                    // The SDK switches user first and fetches after. If only the fetch failed, the
+                    // cache still holds the PREVIOUS customer's purchases, so it has to go.
+                    if (Purchases.sharedInstance.appUserID != before) {
+                        currentCustomerInfo = null
+                    }
                     emitOnMain(
                         "logout_finished",
-                        dictOf("success" to false, "error" to error.message)
+                        dictOf("success" to false, "active_entitlements" to 0, "error" to error.message)
                     )
                 }
 
@@ -317,9 +364,8 @@ class RevenueCatPlugin(godot: Godot) : GodotPlugin(godot) {
                     emitOnMain(
                         "logout_finished",
                         dictOf(
-                            "success" to true,
-                            "active_entitlements" to customerInfo.entitlements.active.size
-                        )
+                            "success" to true
+                        ).addInfo(customerInfo)
                     )
                 }
             }
